@@ -1,8 +1,8 @@
 // ==UserScript==
 // @name         Natively levels for Mokuro & Bettermelon
 // @namespace    natively-links
-// @version      2.2.0
-// @description  Natively levels, links and library highlights on Mokuro and Bettermelon, and saves what MAL-Sync tracks, on any site it works on, straight to your Natively library.
+// @version      2.3.0
+// @description  Natively levels, links and library highlights on Mokuro and Bettermelon, and saves what MAL-Sync tracks, on any site it works on, straight to your Natively library. Add your own sites from the Tampermonkey menu.
 // @match        *://*/*
 // @connect      learnnatively.com
 // @connect      graphql.anilist.co
@@ -469,6 +469,22 @@
     movie: '/update-user-movie-quick-api/',
     book: '/update-user-book-quick-api/',
   };
+  const LIBRARY_API = {
+    tv_season: '/update-user-tv-season-api/',
+    movie: '/update-user-movie-api/',
+    book: '/update-user-book-api/',
+  };
+  const HISTORY_API = {
+    tv_season: '/tv-season-data-manager-api/',
+    movie: '/movie-watching-data-manager-api/',
+    book: '/reading-data-manager-api/',
+  };
+  const EPISODE_API = '/user-tv-episode-api/';
+  const SESSION_API = {
+    tv_season: '/partial-episode-tv-session-api/',
+    movie: '/movie-session-api/',
+    book: '/reading-session-api/',
+  };
 
   const autoTrack = () => GM_getValue('auto-track', true);
   GM_registerMenuCommand(`Update Natively as I watch and read: ${autoTrack() ? 'ON' : 'OFF'}`, () => {
@@ -514,6 +530,7 @@
         body: body && JSON.stringify(body),
       });
       if (!response.ok) throw new Error('HTTP ' + response.status);
+      if (method === 'DELETE') return null;
       return response.json(); // a sign-in page is not JSON, so signed out fails here
     }
     const headers = { 'X-Requested-With': 'XMLHttpRequest', Referer: NATIVELY + '/', Origin: NATIVELY };
@@ -521,7 +538,7 @@
       const { csrf_token: token } = await request({ url: `${NATIVELY}/api/ninja/session/csrf/` });
       Object.assign(headers, { 'X-CSRFToken': token, 'Content-Type': 'application/json' });
     }
-    return request({ method, url, headers, data: body && JSON.stringify(body) });
+    return request({ method, url, headers, data: body && JSON.stringify(body), raw: method === 'DELETE' });
   }
 
   const pad = (n) => String(n).padStart(2, '0');
@@ -533,7 +550,7 @@
     });
 
   // update: { id, type, title, url, episode?, last?, entry, date, at }
-  // Returns the new { status, entry }, or null when Natively is already as far along.
+  // Returns the new { status, entry, added }, or null when Natively is already as far along.
   async function sendUpdate(update) {
     let { entry } = update;
     if (!entry) {
@@ -545,7 +562,7 @@
     }
     if (update.type !== 'tv_season') {
       const saved = await setStatus(update, entry, 'finished');
-      return { status: 'finished', entry: entry || saved.id };
+      return { status: 'finished', entry: entry || saved.id, added: !entry };
     }
     if (!entry) await setStatus(update, null, 'in_progress');
     const season = await nativelyCall('GET', `${PROGRESS_API.tv_season}?item=${update.id}`);
@@ -559,7 +576,7 @@
       epEnded: update.episode, minEnded: (episode && episode.runtime) || 0,
       addTime: false, hrs: '', mins: '', date: update.date, occurredAt: new Date(update.at).toISOString(),
     });
-    return { status, entry: season.id };
+    return { status, entry: season.id, added: !entry };
   }
 
   const describe = (update) => update.title + (update.episode ? `, episode ${update.episode}` : '');
@@ -573,21 +590,87 @@
     document.querySelectorAll('[data-natively-url]').forEach(paint);
   }
 
-  async function save(update) {
-    try {
-      const result = await sendUpdate(update);
-      if (!result) return;
-      remember(update, result);
-      toast(`Natively updated: ${describe(update)}`, [{ label: 'View', href: update.url }], 6);
-    } catch (e) {
-      // Kept, and sent from Natively's own page the next time one is open.
-      console.warn('[Natively] Update not saved yet', e);
-      const others = GM_getValue(PENDING_KEY, []).filter((p) => p.id !== update.id || p.episode > update.episode);
-      GM_setValue(PENDING_KEY, [...others, update]);
-      toast(`Natively hasn't saved ${describe(update)} yet. Opening Natively while signed in will finish it.`,
-        [{ label: 'Open Natively', href: update.url, main: true }], 20);
-    }
+  // What Natively has on record for an item: its status, finished episodes and sessions.
+  async function history({ id, type }) {
+    const data = await nativelyCall('GET', `${HISTORY_API[type]}?item=${id}`);
+    return {
+      status: data.userItem?.status || null,
+      episodes: (data.episodes || []).filter((e) => e.status === 'finished').map((e) => e.tvEpisode.id),
+      sessions: (data.sessions || data.partialEpisodeSessions || []).map((session) => session.id),
+    };
   }
+
+  let lastWrite = null; // the last thing this page saved, for Undo
+  const writes = new Map(); // by the same key as `handled`
+  let undoneAt = 0;
+  let ownReading = null; // the episode or volume open on one of your own sites
+
+  function save(update) {
+    const write = { update, before: null, result: null };
+    lastWrite = write;
+    writes.set(`${update.id}:${update.episode || ''}`, write);
+    write.done = (async () => {
+      try {
+        write.before = await history(update).catch(() => null);
+        write.result = await sendUpdate(update);
+        if (!write.result) return;
+        remember(update, write.result);
+        toast(`Natively updated: ${describe(update)}`, [{ label: 'View', href: update.url }, { label: 'Undo', run: () => undo(write) }], 6);
+      } catch (e) {
+        // Kept, and sent from Natively's own page the next time one is open.
+        console.warn('[Natively] Update not saved yet', e);
+        const others = GM_getValue(PENDING_KEY, []).filter((p) => p.id !== update.id || p.episode > update.episode);
+        GM_setValue(PENDING_KEY, [...others, update]);
+        toast(`Natively hasn't saved ${describe(update)} yet. Opening Natively while signed in will finish it.`,
+          [{ label: 'Open Natively', href: update.url, main: true }], 20);
+      }
+    })();
+    return write.done;
+  }
+
+  // Takes back exactly what one save added; anything Natively had before it stays.
+  async function undo(write) {
+    undoneAt = Date.now();
+    document.getElementById('natively-toast')?.remove(); // may be asking to add the title
+    if (lastWrite === write) lastWrite = null;
+    if (ownReading) ownReading.finished = true; // or its player would save it again
+    if (!write || write.undone) return;
+    write.undone = true;
+    await write.done;
+    const { update, before, result } = write;
+    // On Bettermelon and Mokuro the finished video or volume is still open and would be saved again.
+    if (!HOME) handled.delete(`${update.id}:${update.episode || ''}`);
+    const waiting = GM_getValue(PENDING_KEY, []);
+    const others = waiting.filter((p) => p.id !== update.id || p.at !== update.at);
+    if (others.length !== waiting.length) GM_setValue(PENDING_KEY, others);
+    if (!result) return; // nothing was changed
+    try {
+      if (result.added) {
+        await nativelyCall('DELETE', LIBRARY_API[update.type], { item: update.id });
+      } else {
+        if (!before) throw new Error('No record from before the save');
+        const now = await history(update);
+        for (const item of now.episodes.filter((id) => !before.episodes.includes(id))) await nativelyCall('DELETE', EPISODE_API, { item });
+        for (const id of now.sessions.filter((id) => !before.sessions.includes(id))) await nativelyCall('DELETE', SESSION_API[update.type], { id });
+        let after = await history(update);
+        if (before.status && after.status !== before.status) {
+          await setStatus(update, result.entry, before.status);
+          after = await history(update);
+        }
+        if (after.status !== before.status || after.episodes.length !== before.episodes.length) throw new Error('Natively still shows it');
+      }
+      toast(`Undone on Natively: ${describe(update)}`, [], 5);
+    } catch (e) {
+      console.warn('[Natively] Undo', e);
+      toast(`Natively couldn't undo ${describe(update)}. You can change it on its page.`, [{ label: 'Open Natively', href: update.url, main: true }], 20);
+    }
+    refreshList(0);
+  }
+
+  // MAL-Sync's own "Undo" and "Wrong?" buttons.
+  document.addEventListener('click', (event) => {
+    if (event.target.closest?.('.flash.type-update .undoButton, .flash.type-update .wrongButton')) undo(lastWrite);
+  }, true);
 
   // Runs on learnnatively.com.
   async function sendPending() {
@@ -628,8 +711,12 @@
     const update = updateFor(match, number);
     if (!update) return;
     const key = `${update.id}:${update.episode || ''}`;
-    if (handled.has(key)) return;
+    if (handled.has(key)) {
+      lastWrite = writes.get(key) || null; // saved here before MAL-Sync saved it
+      return;
+    }
     handled.add(key);
+    lastWrite = null;
 
     if (!myList) {
       toast('Sign in to Natively to have your progress saved there.', [{ label: 'Sign in', href: NATIVELY + '/login/' }], 12);
@@ -674,6 +761,20 @@
     if (data.state !== state) data.state = state;
   }
 
+  // MAL-Sync would write chapter 0 along with a volume. So it first gets no volume,
+  // which only loads your entry; the chapter it shows is then handed back with the volume.
+  function handOver(reading) {
+    const data = document.querySelector('#malp #MalData');
+    if (reading.handedOver || !reading.number || !data || data.style.display === 'none') return;
+    if (data.closest('#malp') === reading.oldPanel) return; // still about the previous volume
+    if (document.getElementById('LoginMalDiv')) return;
+    const input = document.querySelector('#malp #malEpisodes');
+    const chapter = document.getElementById('AddMalDiv') ? 0 : Number(input && input.value);
+    if (!input || !Number.isInteger(chapter)) return;
+    reading.handedOver = true;
+    publish({ chapter, volume: reading.number });
+  }
+
   // ----------------------------------------------- MAL-Sync on any other site
 
   // After every save MAL-Sync shows "Title / Watching | Episode 3/12" and links its entry in #malRating.
@@ -711,13 +812,13 @@
       data: JSON.stringify({
         query: `query ($id: Int, $mal: Int, $search: String, $type: MediaType) { Page(perPage: 10) {
           media(id: $id, idMal: $mal, search: $search, type: $type) {
-            id type format startDate { year month day } title { native romaji english } } } }`,
+            id type format startDate { year month day } title { native romaji english } synonyms } } }`,
         variables: { ...(known || { search: title }), type: type.toUpperCase() },
       }),
     });
     const found = data.Page.media;
     // Without an id, only the very same title will do.
-    return known ? found[0] : found.find((m) => Object.values(m.title).some((t) => t && norm(t) === norm(title)));
+    return known ? found[0] : found.find((m) => [...Object.values(m.title), ...m.synonyms].some((t) => t && norm(t) === norm(title)));
   }
 
   async function volumeOf(media, number) {
@@ -732,11 +833,17 @@
 
   async function passOn(flash) {
     const saved = readMessage(flash);
-    if (!saved || !saved.number || !autoTrack()) return;
+    if (!saved || !autoTrack()) return;
+    const isSave = flash.querySelector('.undoButton');
+    if (isSave) lastWrite = null;
+    else if (Date.now() - undoneAt < 15000) return; // it says where the undo went back to
+    if (!saved.number) return;
+    const asked = Date.now();
     addStyles();
     const [media] = await Promise.all([savedMedia(saved), refreshList(LIST_FOCUS_TTL)]);
     if (!media || media.format === 'NOVEL') return;
     const match = await (saved.type === 'anime' ? lookupAnime(media.id, media) : volumeOf(media, saved.number));
+    if (isSave && undoneAt > asked) return; // undone while looking it up
     track(match, saved.number);
   }
 
@@ -850,6 +957,30 @@
       color: inherit; font: inherit; text-decoration: none; cursor: pointer;
     }
     #natively-toast .main { background: #22c55e; border-color: #22c55e; color: #052e16; font-weight: 600; }
+    #natively-panel {
+      position: fixed; right: 16px; bottom: 16px; z-index: 2147483000; width: 300px; padding: 16px; box-sizing: border-box;
+      display: flex; flex-direction: column; gap: 10px; border-radius: 12px; border: 1px solid #3f3f46;
+      background: #18181b; color: #fafafa; font: 14px/1.45 system-ui, sans-serif; text-align: left; box-shadow: 0 8px 30px rgb(0 0 0 / .45);
+    }
+    #natively-panel label { display: flex; flex-direction: column; gap: 4px; margin: 0; color: #a1a1aa; font: 12px/1.4 system-ui, sans-serif; }
+    #natively-panel input, #natively-panel select {
+      width: 100%; height: 34px; margin: 0; padding: 0 8px; box-sizing: border-box; border-radius: 6px; border: 1px solid #52525b;
+      background: #27272a; color: #fafafa; font: 14px system-ui, sans-serif;
+    }
+    #natively-panel p { margin: 0; color: #d4d4d8; font: inherit; }
+    #natively-panel p:empty { display: none; }
+    #natively-panel code { padding: 6px 8px; border-radius: 6px; background: #27272a; color: #fafafa; user-select: all; font: 13px ui-monospace, monospace; }
+    #natively-panel div { display: flex; gap: 8px; }
+    #natively-panel button, #natively-chip button {
+      padding: 4px 12px; border-radius: 6px; border: 1px solid #52525b; background: transparent; color: inherit; font: 14px/1.45 system-ui, sans-serif; cursor: pointer;
+    }
+    #natively-panel .main { background: #22c55e; border-color: #22c55e; color: #052e16; font-weight: 600; }
+    #natively-chip {
+      position: fixed; right: 16px; bottom: 16px; z-index: 2147482000; display: flex; align-items: center; gap: 8px; padding: 6px;
+      border-radius: 10px; border: 1px solid #3f3f46; background: #18181b; color: #fafafa; font: 14px/1.45 system-ui, sans-serif; opacity: .35; transition: opacity .15s;
+    }
+    body:has(#natively-panel) #natively-chip { display: none; }
+    #natively-chip:hover, #natively-chip:focus-within { opacity: 1; }
     #natively-malsync { display: none !important; }
 
     /* Titles in your Natively library */
@@ -878,6 +1009,273 @@
       font-size: 11px; font-weight: 700; line-height: 1.6; color: #111; background: rgb(var(--mine));
     }
   `);
+
+  // --------------------------------------------------------------- your sites
+
+  // Sites added from the menu: { host: { type, title: rule, number: rule } }. A rule is
+  // { from: 'url' | 'page title' | css selector, pattern } and its pattern holds one group.
+  const SITES_KEY = 'sites';
+  const NUMBER_WORDS = 'episodes?|episodio|epis|ep|e|volumes?|vol|v|tome|tomo|tom|band|chapters?|chap|ch|c|#|第';
+  const UI = '#natively-chip, #natively-panel, #natively-toast, #malp, .flash';
+
+  const literal = (text) => text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  const sourceText = (from) => {
+    if (from === 'url') return decodeURI(location.pathname + location.search + location.hash);
+    if (from === 'page title') return document.title;
+    return document.querySelector(from)?.textContent.replace(/\s+/g, ' ').trim() || '';
+  };
+
+  function applyRule({ from, pattern }) {
+    try {
+      return sourceText(from).match(new RegExp(pattern, 'iu'))?.[1].trim() || null;
+    } catch (e) {
+      return null;
+    }
+  }
+
+  function readPage(site) {
+    const title = applyRule(site.title);
+    const number = Number(applyRule(site.number));
+    return title && number ? { title, number } : null;
+  }
+
+  // A selector that finds this element first, without names that change from page to page.
+  function selectorFor(element) {
+    const steps = [];
+    for (let e = element; e && e !== document.documentElement && steps.length < 6; e = e.parentElement) {
+      const names = [...e.classList].filter((name) => !/\d|active|current|selected|open|hover/i.test(name)).slice(0, 2);
+      steps.unshift(e.id && !/\d/.test(e.id) ? '#' + CSS.escape(e.id) : e.localName + names.map((name) => '.' + CSS.escape(name)).join(''));
+      const selector = steps.join(' > ');
+      if (document.querySelector(selector) === element) return selector;
+    }
+    return null;
+  }
+
+  // Elements whose own text passes, headings first.
+  function elementsWith(test) {
+    const found = [...document.querySelectorAll('h1, h2, h3, h4, a, p, span, strong, b, li, div, td, button')]
+      .filter((e) => e.textContent.length < 300 && !e.closest(UI) && test(e.textContent.replace(/\s+/g, ' ').trim()));
+    const inner = found.filter((e) => !found.some((other) => other !== e && e.contains(other)));
+    return inner.sort((a, b) => /^H\d$/.test(b.tagName) - /^H\d$/.test(a.tagName));
+  }
+
+  // Works out where on the page the title you gave stands, in a way that holds for the next episode.
+  function titleRule(title) {
+    const around = (text) => {
+      const at = text.toLowerCase().indexOf(title.toLowerCase());
+      const before = text.slice(0, at);
+      const after = text.slice(at + title.length);
+      // Only up to the first number: what follows it may be the episode's own name.
+      const [next] = after.match(/^\D*/);
+      return `^${literal(before).replace(/\d+/g, '\\d+')}(.+?)${literal(next)}${next === after ? '$' : '\\d'}`;
+    };
+    for (const element of elementsWith((text) => text.toLowerCase() === title.toLowerCase())) {
+      const from = selectorFor(element);
+      if (from) return { from, pattern: '^(.+)$' };
+    }
+    if (document.title.toLowerCase().includes(title.toLowerCase())) return { from: 'page title', pattern: around(document.title) };
+    for (const element of elementsWith((text) => text.toLowerCase().includes(title.toLowerCase()))) {
+      const from = selectorFor(element);
+      if (from) return { from, pattern: around(sourceText(from)) };
+    }
+    return null;
+  }
+
+  function numberRule(number) {
+    const worded = (from) => {
+      const text = sourceText(from);
+      for (const pattern of [`(?:^|[^\\p{L}])(?:${NUMBER_WORDS})[\\s._:=/-]*0*(\\d+)`, '0*(\\d+)\\s*[話巻回卷话]']) {
+        if (Number(text.match(new RegExp(pattern, 'iu'))?.[1]) === number) return { from, pattern };
+      }
+      return null;
+    };
+    const known = worded('url') || worded('page title');
+    if (known) return known;
+    // A part of the address that is only this number: /watch/123/3
+    const parts = sourceText('url').split(/[/?#&]/);
+    const at = parts.findLastIndex((part) => /^\d+$/.test(part) && Number(part) === number);
+    if (at > 0) return { from: 'url', pattern: `^(?:[^/?#&]*[/?#&]){${at}}0*(\\d+)(?:[/?#&]|$)` };
+    for (const element of elementsWith((text) => /\d/.test(text) && text.length < 80)) {
+      const from = selectorFor(element);
+      const rule = from && (worded(from) || (Number(sourceText(from)) === number && { from, pattern: '^0*(\\d+)$' }));
+      if (rule) return rule;
+    }
+    return null;
+  }
+
+  function guess() {
+    const text = `${sourceText('url')} ${document.title}`;
+    const type = /manga|chapter|volume|\bvol\b|comic|巻|漫画/i.test(text) ? 'manga' : 'anime';
+    const word = new RegExp(`(?:^|[^\\p{L}])(?:${NUMBER_WORDS})[\\s._:=/-]*0*(\\d+)`, 'iu');
+    const number = [document.title, sourceText('url')].map((t) => t.match(word)?.[1] || t.match(/(\d+)\s*[話巻回卷话]/)?.[1]).find(Boolean)
+      || sourceText('url').split(/[/?#&]/).findLast((part) => /^\d{1,4}$/.test(part)) || '';
+    const clean = (t) => t.replace(/\s+/g, ' ').trim()
+      .replace(/^(?:watch|read|stream)\s+/i, '')
+      .split(/\s+[|–—-]\s+|\s*[|｜]\s*/)[0]
+      .replace(new RegExp(`[\\s,:-]*(?:\\b(?:${NUMBER_WORDS.replace('|#|第', '')})\\b[\\s._:-]*\\d|#\\s*\\d|第?\\s*\\d+\\s*[話巻回卷话]).*$`, 'iu'), '').trim();
+    const heading = [...document.querySelectorAll('h1')].find((e) => !e.closest(UI) && e.textContent.trim())?.textContent || '';
+    return { type, number, title: clean(heading) || clean(document.title) };
+  }
+
+  function addSite() {
+    addStyles();
+    document.getElementById('natively-panel')?.remove();
+    const sites = GM_getValue(SITES_KEY, {});
+    const host = location.hostname;
+    const now = sites[host] && readPage(sites[host]);
+    const start = now ? { ...now, type: sites[host].type } : guess();
+    const panel = document.createElement('form');
+    panel.id = 'natively-panel';
+    const add = (parent, tag, props = {}, ...children) => {
+      const element = Object.assign(document.createElement(tag), props);
+      element.append(...children);
+      parent.append(element);
+      return element;
+    };
+    add(panel, 'strong', { textContent: `Track ${host} on Natively` });
+    const kind = add(add(panel, 'label', {}, 'This page is'), 'select');
+    [['anime', 'an anime episode'], ['manga', 'a manga volume']].forEach(([value, label]) => add(kind, 'option', { value, textContent: label, selected: value === start.type }));
+    const title = add(add(panel, 'label', {}, 'Title, as this page shows it'), 'input', { value: start.title, required: true });
+    const numberLabel = add(panel, 'label');
+    const caption = document.createTextNode('');
+    numberLabel.append(caption);
+    const number = add(numberLabel, 'input', { value: start.number, required: true, inputMode: 'numeric' });
+    const name = () => { caption.data = kind.value === 'manga' ? 'Volume' : 'Episode'; };
+    kind.addEventListener('change', name);
+    name();
+    const note = add(panel, 'p');
+    const row = add(panel, 'div');
+    add(row, 'button', { textContent: 'Save', className: 'main', type: 'submit' });
+    add(row, 'button', { textContent: 'Cancel', type: 'button' }).addEventListener('click', () => panel.remove());
+    // Players and readers listen for keys on the whole page.
+    ['keydown', 'keyup', 'keypress'].forEach((type) => panel.addEventListener(type, (event) => event.stopPropagation()));
+    panel.addEventListener('submit', (event) => {
+      event.preventDefault();
+      const site = { type: kind.value, title: titleRule(title.value.trim()), number: numberRule(Number(number.value)) };
+      if (!site.title) note.textContent = `“${title.value.trim()}” isn't on this page. Type the title exactly as the page shows it.`;
+      else if (!site.number) note.textContent = `I can't find ${caption.data.toLowerCase()} ${number.value} on this page or in its address.`;
+      else {
+        GM_setValue(SITES_KEY, { ...GM_getValue(SITES_KEY, {}), [host]: site });
+        panel.replaceChildren();
+        add(panel, 'strong', { textContent: `${host} is added` });
+        add(panel, 'p', { textContent: 'Natively is updated when you finish an episode or volume here.' });
+        add(panel, 'p', { textContent: `For AniList too: open MAL-Sync's settings, then Custom Domains, choose “${MALSYNC_PAGE[site.type]}” and enter:` });
+        add(panel, 'code', { textContent: `*://${location.host}/*` });
+        add(add(panel, 'div'), 'button', { textContent: 'Done', type: 'button', className: 'main' }).addEventListener('click', () => panel.remove());
+        startOwnSite();
+      }
+    });
+    document.body.append(panel);
+    title.focus();
+  }
+
+  const MALSYNC_PAGE = { anime: 'MyAnimeSites', manga: 'MyMangaSites' }; // in malsync-pages/
+
+  let ownTimer = 0;
+  function startOwnSite() {
+    clearInterval(ownTimer);
+    document.getElementById('natively-chip')?.remove();
+    const site = GM_getValue(SITES_KEY, {})[location.hostname];
+    if (!site) return;
+    addStyles();
+    refreshList(LIST_TTL);
+    let current = null;
+    let chip = null;
+
+    async function open(page) {
+      const reading = { ...page, key: `${page.title}/${page.number}`, at: Date.now(), ready: false, oldPanel: document.getElementById('malp') };
+      const previous = current;
+      current = reading;
+      ownReading = reading;
+      chip?.remove();
+      chip = document.createElement('div');
+      chip.id = 'natively-chip';
+      const library = site.type === 'manga' ? 'books' : 'videos';
+      const link = createLink('natively-link--button', searchPage(library, page.title));
+      const done = document.createElement('button');
+      const unit = site.type === 'manga' ? 'Volume' : 'Episode';
+      done.textContent = `${unit} ${page.number}: mark ${site.type === 'manga' ? 'read' : 'watched'}`;
+      done.addEventListener('click', () => finish(reading));
+      chip.append(link, done);
+      document.body.append(chip);
+      publish({
+        kind: 'my-' + site.type, key: reading.key, title: page.title, series: norm(page.title), overview: location.href.split('#')[0],
+        number: site.type === 'anime' ? page.number : null, volume: null, chapter: null, page: 0, pages: 1,
+      });
+      try {
+        const media = await savedMedia({ title: page.title, type: site.type });
+        if (media && site.type === 'anime') reading.match = await lookupAnime(media.id, media);
+        else if (site.type === 'manga') reading.match = await volumeOf(media || { title: { native: page.title } }, page.number);
+        if (current !== reading) return;
+        showMatch(link, reading.match || null);
+        highlight(link, reading.match);
+      } catch (e) {
+        console.warn('[Natively]', e);
+        showError(link);
+      }
+      // Going on to the next one after a while means the last one is done, even if its player couldn't be seen.
+      if (previous && !previous.finished && previous.title === page.title && previous.number + 1 === page.number) {
+        if (reading.at - previous.at > 10 * 60 * 1000) finish(previous);
+      }
+    }
+
+    function finish(reading) {
+      if (!reading.match) {
+        toast(`Natively has no sure match for ${reading.title} ${reading.number}.`, [{ label: 'Search Natively', href: searchPage(site.type === 'manga' ? 'books' : 'videos', reading.title), main: true }], 12);
+        return;
+      }
+      reading.finished = true;
+      if (reading === current) publish({ page: 1 });
+      track(reading.match, reading.number);
+    }
+
+    // Only players the page lets us see; MAL-Sync knows many of the others.
+    function video() {
+      const pages = [document, ...[...document.querySelectorAll('iframe')].map((frame) => {
+        try { return frame.contentDocument; } catch (e) { return null; }
+      })].filter(Boolean);
+      return pages.flatMap((page) => [...page.querySelectorAll('video')]).find((v) => v.duration > 60);
+    }
+
+    // The next episode can come with a new page or without one.
+    const LAST_KEY = 'last:' + location.hostname;
+    try { current = JSON.parse(sessionStorage.getItem(LAST_KEY)); } catch (e) { /* storage is off */ }
+
+    function tick() {
+      const page = readPage(site);
+      if (!page) {
+        if (chip) publish({ kind: null, key: '' });
+        chip?.remove();
+        chip = null;
+        return;
+      }
+      if (!chip || current?.key !== `${page.title}/${page.number}`) {
+        open(page);
+      } else {
+        const player = site.type === 'anime' && video();
+        const played = player ? player.currentTime / player.duration : 0;
+        // The player can still show the last episode for a moment.
+        if (!current.ready) current.ready = (player && played < WATCHED_AT) || Date.now() - current.at > 10000;
+        else if (played >= WATCHED_AT && !current.finished) finish(current);
+        if (site.type === 'manga') handOver(current);
+        if (!chip.isConnected) document.body.append(chip);
+      }
+      const { title, number, key, at, finished, match } = current;
+      try { sessionStorage.setItem(LAST_KEY, JSON.stringify({ title, number, key, at, finished, match })); } catch (e) { /* storage is off */ }
+    }
+    tick();
+    ownTimer = setInterval(tick, 1000);
+  }
+
+  if (!HOME) {
+    const added = location.hostname in GM_getValue(SITES_KEY, {});
+    GM_registerMenuCommand(added ? 'Change how this site is tracked…' : 'Add this site…', addSite);
+    if (added) GM_registerMenuCommand('Remove this site', () => {
+      const { [location.hostname]: removed, ...others } = GM_getValue(SITES_KEY, {});
+      GM_setValue(SITES_KEY, others);
+      location.reload();
+    });
+  }
 
   // ----------------------------------------------------------------- Mokuro
 
@@ -978,20 +1376,6 @@
       }
       const volumes = await seriesVolumes(await match(name), titles);
       reading.match = volumes[reading.number] || null;
-    }
-
-    // MAL-Sync would write chapter 0 along with a volume. So it first gets no volume,
-    // which only loads your entry; the chapter it shows is then handed back with the volume.
-    function handOver(reading) {
-      const data = document.querySelector('#malp #MalData');
-      if (reading.handedOver || !reading.number || !data || data.style.display === 'none') return;
-      if (data.closest('#malp') === reading.oldPanel) return; // still about the previous volume
-      if (document.getElementById('LoginMalDiv')) return;
-      const input = document.querySelector('#malp #malEpisodes');
-      const chapter = document.getElementById('AddMalDiv') ? 0 : Number(input && input.value);
-      if (!input || !Number.isInteger(chapter)) return;
-      reading.handedOver = true;
-      publish({ chapter, volume: reading.number });
     }
 
     function tick() {
@@ -1248,6 +1632,7 @@
 
   if (!HOME) {
     followMalSync();
+    startOwnSite();
     return;
   }
   addStyles();

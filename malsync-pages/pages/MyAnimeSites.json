@@ -1,0 +1,161 @@
+{
+ "name": "MyAnimeSites",
+ "type": "anime",
+ "domain": "https://learnnatively.com",
+ "languages": [
+  "Japanese"
+ ],
+ "urls": {
+  "match": []
+ },
+ "features": {
+  "customDomains": true
+ },
+ "sync": {
+  "isSyncPage": [
+   [
+    "querySelector",
+    "#natively-malsync[data-kind=\"my-anime\"]"
+   ],
+   [
+    "boolean"
+   ]
+  ],
+  "getTitle": [
+   [
+    "querySelector",
+    "#natively-malsync"
+   ],
+   [
+    "ifNotReturn"
+   ],
+   [
+    "getAttribute",
+    "data-title"
+   ],
+   [
+    "ifNotReturn"
+   ]
+  ],
+  "getIdentifier": [
+   [
+    "querySelector",
+    "#natively-malsync"
+   ],
+   [
+    "ifNotReturn"
+   ],
+   [
+    "getAttribute",
+    "data-series"
+   ],
+   [
+    "ifNotReturn"
+   ]
+  ],
+  "getOverviewUrl": [
+   [
+    "querySelector",
+    "#natively-malsync"
+   ],
+   [
+    "ifNotReturn"
+   ],
+   [
+    "getAttribute",
+    "data-overview"
+   ],
+   [
+    "ifNotReturn"
+   ]
+  ],
+  "getEpisode": [
+   [
+    "querySelector",
+    "#natively-malsync"
+   ],
+   [
+    "ifNotReturn"
+   ],
+   [
+    "getAttribute",
+    "data-number"
+   ],
+   [
+    "ifNotReturn"
+   ],
+   [
+    "number"
+   ]
+  ],
+  "uiInjection": [
+   [
+    "querySelector",
+    "#natively-malsync"
+   ],
+   [
+    "uiAppend"
+   ]
+  ]
+ },
+ "lifecycle": {
+  "setup": [
+   [
+    "addStyle",
+    "#malp { margin: 10px 0; font-size: 14px; }"
+   ]
+  ],
+  "ready": [
+   [
+    "detectURLChanges",
+    [
+     [
+      "trigger"
+     ]
+    ],
+    {
+     "ignoreQuery": false,
+     "ignoreAnchor": false
+    },
+    "detectURLChanges414glhgar4t"
+   ],
+   [
+    "detectChanges",
+    [
+     [
+      "fn",
+      [
+       [
+        "querySelector",
+        "#natively-malsync"
+       ],
+       [
+        "ifNotReturn"
+       ],
+       [
+        "getAttribute",
+        "data-state"
+       ]
+      ]
+     ]
+    ],
+    [
+     [
+      "trigger"
+     ]
+    ],
+    "detectChanges5u0ns3600kq"
+   ],
+   [
+    "domReady"
+   ],
+   [
+    "trigger"
+   ]
+  ]
+ },
+ "version": {
+  "hash": "d643320c",
+  "timestamp": "1798046400000"
+ }
+}

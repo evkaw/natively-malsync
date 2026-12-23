@@ -37,6 +37,44 @@
           "*://reader.mokuro.app/*"
         ]
       }
+    },
+    "MyAnimeSites": {
+      "key": "MyAnimeSites",
+      "name": "MyAnimeSites",
+      "version": {
+        "hash": "d643320c",
+        "timestamp": "1798046400000"
+      },
+      "type": "anime",
+      "domain": "https://learnnatively.com",
+      "languages": [
+        "Japanese"
+      ],
+      "urls": {
+        "match": []
+      },
+      "features": {
+        "customDomains": true
+      }
+    },
+    "MyMangaSites": {
+      "key": "MyMangaSites",
+      "name": "MyMangaSites",
+      "version": {
+        "hash": "6ae2a8f7",
+        "timestamp": "1798046400000"
+      },
+      "type": "manga",
+      "domain": "https://learnnatively.com",
+      "languages": [
+        "Japanese"
+      ],
+      "urls": {
+        "match": []
+      },
+      "features": {
+        "customDomains": true
+      }
     }
   }
 }
