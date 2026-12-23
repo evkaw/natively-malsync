@@ -1,13 +1,9 @@
 // ==UserScript==
 // @name         Natively levels for Mokuro & Bettermelon
 // @namespace    natively-links
-// @version      2.1.0
-// @description  Natively levels, links and library highlights on Mokuro and Bettermelon, and saves what MAL-Sync tracks, on any site, to your Natively library.
-// @match        https://mokuro.moe/catalog*
-// @match        https://reader.mokuro.app/*
-// @match        https://bettermelon.ru/*
-// @match        https://learnnatively.com/*
-// @match        https://anilist.co/*
+// @version      2.2.0
+// @description  Natively levels, links and library highlights on Mokuro and Bettermelon, and saves what MAL-Sync tracks, on any site it works on, straight to your Natively library.
+// @match        *://*/*
 // @connect      learnnatively.com
 // @connect      graphql.anilist.co
 // @connect      mokuro.moe
@@ -28,6 +24,8 @@
   'use strict';
 
   const NATIVELY = 'https://learnnatively.com';
+  // Everywhere else the script only waits for MAL-Sync to say it saved something.
+  const HOME = ['learnnatively.com', 'mokuro.moe', 'reader.mokuro.app', 'bettermelon.ru'].includes(location.hostname);
   const DAY = 24 * 60 * 60 * 1000;
   const CACHE_PREFIX = 'v2:';
   const HIT_TTL = 30 * DAY; // levels rarely change
@@ -104,7 +102,7 @@
   const writeCache = (key, value) => GM_setValue(CACHE_PREFIX + key, { at: Date.now(), value });
 
   GM_registerMenuCommand('Clear saved Natively levels', () => {
-    GM_listValues().filter((key) => !key.startsWith('anilist-')).forEach((key) => GM_deleteValue(key));
+    GM_listValues().forEach((key) => GM_deleteValue(key));
     location.reload();
   });
 
@@ -203,7 +201,7 @@
 
   GM_registerMenuCommand('Refresh my Natively list', () => refreshList(0));
 
-  document.addEventListener('visibilitychange', () => {
+  if (HOME) document.addEventListener('visibilitychange', () => {
     if (document.visibilityState === 'visible') refreshList(LIST_FOCUS_TTL);
   });
 
@@ -459,6 +457,8 @@
   const WATCHED_AT = 0.85; // MAL-Sync's own default
   const PENDING_KEY = 'pending';
   const PENDING_TTL = 7 * DAY;
+  const DECLINED_KEY = 'declined'; // { title: when you said "Not now" }
+  const DECLINED_TTL = 30 * DAY;
   const PROGRESS_API = {
     tv_season: '/update-tv-season-progress-api/',
     movie: '/update-movie-progress-api/',
@@ -573,14 +573,12 @@
     document.querySelectorAll('[data-natively-url]').forEach(paint);
   }
 
-  // quiet: several are being saved, so whoever calls says it once. Returns whether anything changed.
-  async function save(update, quiet = false) {
+  async function save(update) {
     try {
       const result = await sendUpdate(update);
-      if (!result) return false;
+      if (!result) return;
       remember(update, result);
-      if (!quiet) toast(`Natively updated: ${describe(update)}`, [{ label: 'View', href: update.url }], 6);
-      return true;
+      toast(`Natively updated: ${describe(update)}`, [{ label: 'View', href: update.url }], 6);
     } catch (e) {
       // Kept, and sent from Natively's own page the next time one is open.
       console.warn('[Natively] Update not saved yet', e);
@@ -588,7 +586,6 @@
       GM_setValue(PENDING_KEY, [...others, update]);
       toast(`Natively hasn't saved ${describe(update)} yet. Opening Natively while signed in will finish it.`,
         [{ label: 'Open Natively', href: update.url, main: true }], 20);
-      return false;
     }
   }
 
@@ -646,9 +643,11 @@
       save(update);
       return;
     }
+    const declined = GM_getValue(DECLINED_KEY, {});
+    if (Date.now() - (declined[match.title] || 0) < DECLINED_TTL) return;
     toast(`${match.title} is ${status ? 'dropped' : 'not'} in your Natively library.`, [
       { label: status ? 'Pick it up again' : 'Add and track', main: true, run: () => save(update) },
-      { label: 'Not now' },
+      { label: 'Not now', run: () => GM_setValue(DECLINED_KEY, { ...declined, [match.title]: Date.now() }) },
     ], 30);
   }
 
@@ -675,100 +674,89 @@
     if (data.state !== state) data.state = state;
   }
 
-  // ------------------------------------------ what MAL-Sync tracks elsewhere
+  // ----------------------------------------------- MAL-Sync on any other site
 
-  // MAL-Sync writes to AniList from hundreds of sites. This passes on what changed in your AniList
-  // list since the last look: on every page this script runs on, at most once in 5 minutes.
-  const ANILIST_USER = 'anilist-user';
-  const ANILIST_SEEN = 'anilist-seen'; // { since: AniList time in seconds, checked: ms }
-  const CATCH_UP_GAP = 5 * 60 * 1000;
-
-  GM_registerMenuCommand(`AniList name: ${GM_getValue(ANILIST_USER, '') || 'not set'}`, () => {
-    const name = prompt('Your AniList name. What MAL-Sync saves there is passed on to Natively.', GM_getValue(ANILIST_USER, ''));
-    if (name === null) return;
-    GM_setValue(ANILIST_USER, name.trim());
-    location.reload();
-  });
-
-  // The menu bar on anilist.co links to your own profile while you're signed in.
-  async function learnAniListName() {
-    for (let i = 0; i < 20 && !GM_getValue(ANILIST_USER, ''); i++) {
-      const [, name] = document.querySelector('#nav a[href^="/user/"]')?.getAttribute('href').match(/^\/user\/([^/]+)/) || [];
-      if (name) GM_setValue(ANILIST_USER, decodeURIComponent(name));
-      else await sleep(500);
-    }
+  // After every save MAL-Sync shows "Title / Watching | Episode 3/12" and links its entry in #malRating.
+  // That goes to Natively right away. Returns null for its other messages.
+  function readMessage(flash) {
+    const line = flash.querySelector('br');
+    const title = line?.previousSibling?.textContent.trim();
+    const counts = [...(line?.nextSibling?.textContent || '').matchAll(/(\d+)\s*\/\s*(?:\d+|\?)/g)].map((m) => Number(m[1]));
+    if (!title || !counts.length) return null;
+    const value = (id) => Number(document.getElementById(id)?.value) || 0;
+    const [, site, linked, id] = (document.getElementById('malRating')?.href || '')
+      .match(/^https:\/\/(?:www\.)?([^/]+)\/(anime|manga)\/(\d+)?/) || [];
+    const text = line.nextSibling.textContent;
+    const type = linked || (document.getElementById('malVolumes') || /volume|chapter/i.test(text) ? 'manga' : /episode/i.test(text) ? 'anime' : null);
+    if (!type) return null;
+    const saved = { title, site, id: Number(id) || null, type };
+    if (type === 'anime') return { ...saved, number: counts[0] };
+    // Natively counts manga in volumes. One number is the volume or the chapter, whichever changed.
+    const chapter = counts.length > 1 ? counts[1] : value('malEpisodes');
+    const isVolume = counts.length > 1 || /vol|巻|卷|tom|том|band/i.test(text) ||
+      (counts[0] === value('malVolumes') && counts[0] !== chapter);
+    if (!isVolume) return null;
+    const completed = document.getElementById('malStatus')?.value === '2' || /completed/i.test(text);
+    // With chapters, the volume it names is the one being read: the one before it is done.
+    return { ...saved, number: chapter && !completed ? counts[0] - 1 : counts[0] };
   }
 
-  async function matchEntry({ media, progress, progressVolumes }) {
-    if (media.type === 'ANIME') return [await lookupAnime(media.id, media), progress];
-    if (media.format === 'NOVEL' || !progressVolumes) return [null]; // Natively counts manga in volumes, not chapters
+  // The entry MAL-Sync saved, with its Japanese title.
+  async function savedMedia({ title, site, id, type }) {
+    const known = id && (site === 'anilist.co' ? { id } : site === 'myanimelist.net' ? { mal: id } : null);
+    const { data } = await request({
+      method: 'POST',
+      url: 'https://graphql.anilist.co',
+      headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
+      data: JSON.stringify({
+        query: `query ($id: Int, $mal: Int, $search: String, $type: MediaType) { Page(perPage: 10) {
+          media(id: $id, idMal: $mal, search: $search, type: $type) {
+            id type format startDate { year month day } title { native romaji english } } } }`,
+        variables: { ...(known || { search: title }), type: type.toUpperCase() },
+      }),
+    });
+    const found = data.Page.media;
+    // Without an id, only the very same title will do.
+    return known ? found[0] : found.find((m) => Object.values(m.title).some((t) => t && norm(t) === norm(title)));
+  }
+
+  async function volumeOf(media, number) {
     const titles = unique([media.title.native, media.title.romaji, media.title.english]);
     let match = readCache('manga:' + titles[0]);
     if (match === undefined) {
       match = await findManga(titles);
       writeCache('manga:' + titles[0], match);
     }
-    return [(await seriesVolumes(match, titles))[progressVolumes]];
+    return (await seriesVolumes(match, titles))[number];
   }
 
-  async function catchUp() {
-    const userName = GM_getValue(ANILIST_USER, '');
-    const seen = GM_getValue(ANILIST_SEEN, null);
-    if (!userName || !autoTrack() || (seen && Date.now() - seen.checked < CATCH_UP_GAP)) return;
-    // Starts from now: what was on your list before stays as it is on Natively.
-    let since = seen ? seen.since : Math.floor(Date.now() / 1000);
-    GM_setValue(ANILIST_SEEN, { since, checked: Date.now() });
-    if (!seen) return;
+  async function passOn(flash) {
+    const saved = readMessage(flash);
+    if (!saved || !saved.number || !autoTrack()) return;
+    addStyles();
+    const [media] = await Promise.all([savedMedia(saved), refreshList(LIST_FOCUS_TTL)]);
+    if (!media || media.format === 'NOVEL') return;
+    const match = await (saved.type === 'anime' ? lookupAnime(media.id, media) : volumeOf(media, saved.number));
+    track(match, saved.number);
+  }
 
-    const { data } = await request({
-      method: 'POST',
-      url: 'https://graphql.anilist.co',
-      headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
-      data: JSON.stringify({
-        query: `query ($userName: String) { Page(perPage: 50) { mediaList(userName: $userName, sort: UPDATED_TIME_DESC) {
-          updatedAt status progress progressVolumes
-          media { id type format startDate { year month day } title { native romaji english } } } } }`,
-        variables: { userName },
-      }),
+  function followMalSync() {
+    const seen = new WeakSet();
+    const messages = new MutationObserver((changes) => {
+      for (const node of changes.flatMap(({ addedNodes }) => [...addedNodes])) {
+        if (node.classList?.contains('flash')) passOn(node).catch((e) => console.warn('[Natively] MAL-Sync', e));
+      }
     });
-    const changed = data.Page.mediaList.filter((entry) => entry.updatedAt > since).reverse(); // oldest first
-    if (!changed.length) return;
-    await refreshList(0);
-    if (!myList) return; // signed out of Natively: they wait
-
-    const updates = [];
-    try {
-      for (const entry of changed) {
-        if (['CURRENT', 'COMPLETED', 'REPEATING'].includes(entry.status)) {
-          const update = updateFor(...(await matchEntry(entry)), entry.updatedAt * 1000);
-          if (update) updates.push(update);
-        }
-        since = entry.updatedAt;
-      }
-    } finally {
-      // After an error, the rest is looked at again next time.
-      GM_setValue(ANILIST_SEEN, { since, checked: Date.now() });
-      const mine = updates.map((update) => ({ ...update, entry: myList.entries[shortId(update.id)] || null, status: myList.items[shortId(update.id)] }));
-      const unknown = mine.filter(({ status }) => !status || status === 'dropped');
-      const saveAll = async (list) => {
-        const saved = [];
-        for (const { status, ...update } of list) if (await save(update, true)) saved.push(describe(update));
-        if (saved.length) toast(`Natively updated from MAL-Sync: ${saved.join('; ')}`, [{ label: 'View', href: list[list.length - 1].url }], 8);
-      };
-      await saveAll(mine.filter(({ status }) => status && status !== 'dropped' && status !== 'finished'));
-      if (unknown.length) {
-        toast(`Tracked by MAL-Sync, but not in your Natively library: ${unique(unknown.map(({ title }) => title)).join(', ')}.`, [
-          { label: 'Add and track', main: true, run: () => saveAll(unknown) },
-          { label: 'Not now' },
-        ], 30);
-      }
-    }
-  }
-
-  function keepCatchingUp() {
-    const look = () => catchUp().catch((e) => console.warn('[Natively] AniList', e));
+    // MAL-Sync adds its message boxes next to <body> when it has something to say.
+    const look = () => ['flashinfo-div', 'flash-div-bottom'].forEach((id) => {
+      const box = document.getElementById(id);
+      if (!box || seen.has(box)) return;
+      seen.add(box);
+      messages.observe(box, { childList: true });
+      box.querySelectorAll(':scope > .flash').forEach((flash) => passOn(flash).catch((e) => console.warn('[Natively] MAL-Sync', e)));
+    });
     look();
-    setInterval(look, 60 * 1000);
+    new MutationObserver(look).observe(document.documentElement, { childList: true });
   }
 
   // --------------------------------------------------------------- the link
@@ -825,7 +813,7 @@
     setInfo(link, 'Natively could not be reached. Reload to try again.');
   }
 
-  GM_addStyle(`
+  const addStyles = () => GM_addStyle(`
     .natively-link { --band: 128 128 128; text-decoration: none; white-space: nowrap; }
     .natively-link[data-band="N5"] { --band: 74 222 128; }
     .natively-link[data-band="N4"] { --band: 45 212 191; }
@@ -1258,19 +1246,20 @@
     setInterval(tick, 500);
   }
 
-  if (location.hostname === 'learnnatively.com') {
-    sendPending().then(keepCatchingUp);
+  if (!HOME) {
+    followMalSync();
     return;
   }
-  if (location.hostname === 'anilist.co') {
-    learnAniListName().then(keepCatchingUp);
+  addStyles();
+  if (location.hostname === 'learnnatively.com') {
+    sendPending();
     return;
   }
   // Drop levels saved by older versions of this script.
   GM_listValues().filter((key) => key.startsWith('v1:')).forEach((key) => GM_deleteValue(key));
   refreshList(LIST_TTL);
-  keepCatchingUp();
-  if (location.hostname === 'mokuro.moe') startMokuro();
-  else if (location.hostname === 'reader.mokuro.app') startReader();
+  if (location.hostname === 'mokuro.moe') {
+    if (location.pathname.startsWith('/catalog')) startMokuro();
+  } else if (location.hostname === 'reader.mokuro.app') startReader();
   else startBettermelon();
 })();
