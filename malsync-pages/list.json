@@ -1,0 +1,42 @@
+{
+  "pages": {
+    "Bettermelon": {
+      "key": "Bettermelon",
+      "name": "Bettermelon",
+      "version": {
+        "hash": "f5a4aad5",
+        "timestamp": "1797994553164"
+      },
+      "type": "anime",
+      "domain": "https://bettermelon.ru",
+      "languages": [
+        "Japanese"
+      ],
+      "urls": {
+        "match": [
+          "*://bettermelon.ru/*"
+        ]
+      },
+      "search": "https://bettermelon.ru/search?q={searchterm}"
+    },
+    "Mokuro": {
+      "key": "Mokuro",
+      "name": "Mokuro",
+      "version": {
+        "hash": "71dcebd0",
+        "timestamp": "1797994553164"
+      },
+      "type": "manga",
+      "domain": "https://mokuro.moe",
+      "languages": [
+        "Japanese"
+      ],
+      "urls": {
+        "match": [
+          "*://mokuro.moe/catalog*",
+          "*://reader.mokuro.app/*"
+        ]
+      }
+    }
+  }
+}

@@ -1,0 +1,339 @@
+{
+ "name": "Mokuro",
+ "type": "manga",
+ "domain": "https://mokuro.moe",
+ "languages": [
+  "Japanese"
+ ],
+ "urls": {
+  "match": [
+   "*://mokuro.moe/catalog*",
+   "*://reader.mokuro.app/*"
+  ]
+ },
+ "sync": {
+  "isSyncPage": [
+   [
+    "and",
+    [
+     [
+      "url"
+     ],
+     [
+      "urlPart",
+      2
+     ],
+     [
+      "equals",
+      "reader.mokuro.app"
+     ]
+    ],
+    [
+     [
+      "querySelector",
+      "#natively-malsync[data-kind=\"manga\"]"
+     ],
+     [
+      "boolean"
+     ]
+    ]
+   ]
+  ],
+  "getTitle": [
+   [
+    "querySelector",
+    "#natively-malsync"
+   ],
+   [
+    "ifNotReturn"
+   ],
+   [
+    "getAttribute",
+    "data-title"
+   ],
+   [
+    "ifNotReturn"
+   ]
+  ],
+  "getIdentifier": [
+   [
+    "querySelector",
+    "#natively-malsync"
+   ],
+   [
+    "ifNotReturn"
+   ],
+   [
+    "getAttribute",
+    "data-series"
+   ],
+   [
+    "ifNotReturn"
+   ]
+  ],
+  "getOverviewUrl": [
+   [
+    "querySelector",
+    "#natively-malsync"
+   ],
+   [
+    "ifNotReturn"
+   ],
+   [
+    "getAttribute",
+    "data-overview"
+   ],
+   [
+    "ifNotReturn"
+   ]
+  ],
+  "getEpisode": [
+   [
+    "coalesce",
+    [
+     [
+      "fn",
+      [
+       [
+        "querySelector",
+        "#natively-malsync"
+       ],
+       [
+        "ifNotReturn"
+       ],
+       [
+        "getAttribute",
+        "data-chapter"
+       ],
+       [
+        "ifNotReturn"
+       ],
+       [
+        "number"
+       ]
+      ]
+     ]
+    ],
+    [
+     [
+      "number",
+      0
+     ]
+    ]
+   ]
+  ],
+  "getVolume": [
+   [
+    "querySelector",
+    "#natively-malsync"
+   ],
+   [
+    "ifNotReturn"
+   ],
+   [
+    "getAttribute",
+    "data-volume"
+   ],
+   [
+    "ifNotReturn"
+   ],
+   [
+    "number"
+   ]
+  ],
+  "uiInjection": [
+   [
+    "querySelector",
+    "#natively-malsync"
+   ],
+   [
+    "uiAppend"
+   ]
+  ],
+  "readerConfig": [
+   {
+    "current": [
+     [
+      "querySelector",
+      "#natively-malsync"
+     ],
+     [
+      "ifNotReturn"
+     ],
+     [
+      "getAttribute",
+      "data-page"
+     ],
+     [
+      "ifNotReturn"
+     ],
+     [
+      "number"
+     ]
+    ],
+    "total": [
+     [
+      "querySelector",
+      "#natively-malsync"
+     ],
+     [
+      "ifNotReturn"
+     ],
+     [
+      "getAttribute",
+      "data-pages"
+     ],
+     [
+      "ifNotReturn"
+     ],
+     [
+      "number"
+     ]
+    ]
+   }
+  ]
+ },
+ "overview": {
+  "isOverviewPage": [
+   [
+    "and",
+    [
+     [
+      "url"
+     ],
+     [
+      "urlPart",
+      2
+     ],
+     [
+      "equals",
+      "mokuro.moe"
+     ]
+    ],
+    [
+     [
+      "url"
+     ],
+     [
+      "includes",
+      "#"
+     ]
+    ]
+   ]
+  ],
+  "getTitle": [
+   [
+    "querySelector",
+    ".volume-card[data-volume]"
+   ],
+   [
+    "ifNotReturn"
+   ],
+   [
+    "getAttribute",
+    "data-series"
+   ]
+  ],
+  "getIdentifier": [
+   [
+    "querySelector",
+    ".volume-card[data-volume]"
+   ],
+   [
+    "ifNotReturn"
+   ],
+   [
+    "getAttribute",
+    "data-series"
+   ]
+  ],
+  "getImage": [
+   [
+    "querySelector",
+    ".volume-card__cover img"
+   ],
+   [
+    "ifNotReturn"
+   ],
+   [
+    "getAttribute",
+    "src"
+   ],
+   [
+    "ifNotReturn"
+   ],
+   [
+    "urlAbsolute"
+   ]
+  ],
+  "uiInjection": [
+   [
+    "querySelector",
+    "#breadcrumb"
+   ],
+   [
+    "uiAfter"
+   ]
+  ]
+ },
+ "lifecycle": {
+  "setup": [
+   [
+    "addStyle",
+    "#malp { margin: 10px 0; font-size: 14px; }"
+   ]
+  ],
+  "ready": [
+   [
+    "detectURLChanges",
+    [
+     [
+      "trigger"
+     ]
+    ],
+    {
+     "ignoreQuery": false,
+     "ignoreAnchor": false
+    },
+    "detectURLChanges414glhgar4t"
+   ],
+   [
+    "detectChanges",
+    [
+     [
+      "fn",
+      [
+       [
+        "querySelector",
+        "#natively-malsync"
+       ],
+       [
+        "ifNotReturn"
+       ],
+       [
+        "getAttribute",
+        "data-state"
+       ]
+      ]
+     ]
+    ],
+    [
+     [
+      "trigger"
+     ]
+    ],
+    "detectChanges5u0ns3600kq"
+   ],
+   [
+    "domReady"
+   ],
+   [
+    "trigger"
+   ]
+  ]
+ },
+ "version": {
+  "hash": "71dcebd0",
+  "timestamp": "1797994553167"
+ }
+}
